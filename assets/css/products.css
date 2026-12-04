@@ -150,8 +150,16 @@
 }
 
 .ht-card__flag--discount {
+    /* lipita de coltul pozei: marginile negative anuleaza top/left din
+       .ht-card__flags, iar coltul rotunjit il taie .ht-card__media */
+    margin: -1rem 0 0 -1rem;
+    padding: .6rem 1.2rem;
+    border-radius: 0 0 1.2rem 0;
     background: var(--ht-badge-sale-bg);
     color: var(--ht-badge-sale-ink);
+    font-size: 1.8rem;
+    font-weight: 700;
+    line-height: 1.8rem;
 }
 
 .ht-card__fav {
@@ -437,6 +445,14 @@
         padding: .3rem .4rem;
         border-radius: .6rem;
         font-size: 1rem;
+    }
+
+    .ht-card__flag--discount {
+        margin: -.8rem 0 0 -.8rem;
+        padding: .5rem 1rem;
+        border-radius: 0 0 .8rem 0;
+        font-size: 1.5rem;
+        line-height: 1.5rem;
     }
 
     .ht-card__fav {
