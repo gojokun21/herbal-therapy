@@ -585,8 +585,8 @@ a.ht-pp__bundle-name:hover {
 
 .ht-pp__price-old {
     display: flex;
-    align-items: flex-start;
-    gap: 4px;
+    align-items: center;
+    gap: 8px;
     font-size: 16px;
     line-height: normal;
     color: var(--ht-pp-dim);
@@ -605,12 +605,14 @@ a.ht-pp__bundle-name:hover {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    padding: 4px 6px;
+    padding: 6px 12px;
     border-radius: 8px;
-    background: var(--ht-pp-sale-bg);
-    color: var(--ht-pp-sale-ink);
-    font-size: 12px;
-    line-height: 14px;
+    /* aceleasi culori ca eticheta de reducere de pe cardul de produs */
+    background: var(--ht-badge-sale-bg);
+    color: var(--ht-badge-sale-ink);
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 18px;
     white-space: nowrap;
 }
 
