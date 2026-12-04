@@ -29,7 +29,7 @@ if (function_exists('wc_get_products')) {
             'include'    => $ht_sale_ids,
             'orderby'    => 'date',
             'order'      => 'DESC',
-            'limit'      => 12,
+            'limit'      => 15,
             'page'       => $ht_paged,
             'paginate'   => true,
         ));
