@@ -10,6 +10,12 @@
  * Markup-ul se construieste in PHP si pentru cererile REST, ca escaparea si
  * formatarea pretului sa ramana intr-un singur loc, nu duplicate in JavaScript.
  *
+ * Produsele le alege si le ordoneaza motorul temei (inc/search-engine.php,
+ * indexul tinut aici in transientul ht_search_index): toate trei bucatile iau
+ * aceeasi lista din ht_search_ranked_ids(). Cautarea WordPress de mai jos
+ * (LIKE pe titlu si descrierea scurta) ramane doar pentru cand motorul e oprit
+ * prin filtrul 'ht_search_engine_enabled'.
+ *
  * @package Herbal_Therapy
  */
 
@@ -195,6 +201,257 @@ function ht_search_home_url()
 }
 
 /* ---------------------------------------------------------------------------
+ * Motorul de cautare (calculul e in inc/search-engine.php)
+ * ------------------------------------------------------------------------ */
+
+/**
+ * Cheia transientului cu indexul.
+ */
+const HT_SEARCH_INDEX_KEY = 'ht_search_index';
+
+/**
+ * Produsele se cauta prin motorul temei?
+ *
+ * Cu filtrul pe false se revine la cautarea WordPress (LIKE pe titlu si
+ * descrierea scurta), care a ramas neschimbata mai jos.
+ *
+ * @return bool
+ */
+function ht_search_engine_enabled()
+{
+    return ht_search_has_shop() && (bool)apply_filters('ht_search_engine_enabled', true);
+}
+
+/**
+ * Sinonimele fixe: prescurtari si denumiri populare care nu seamana cu
+ * titlul produsului. Problemele de sanatate au sinonimele lor, in pluginul
+ * Herbal Search (Produse → Probleme).
+ *
+ * @return array Expresie => inlocuire.
+ */
+function ht_search_aliases()
+{
+    return (array)apply_filters('ht_search_aliases', array(
+        'vit'                  => 'vitamina',
+        'вит'                  => 'витамин',
+        'аскорбинка'           => 'витамин c',
+        'аскорбиновая кислота' => 'витамин c',
+        'acid ascorbic'        => 'vitamina c',
+        'декспантенол'         => 'dexpanthen',
+        'dexpantenol'          => 'dexpanthen',
+        'касторка'             => 'касторовое масло',
+    ));
+}
+
+/**
+ * Indexul produselor, din cache sau construit acum.
+ *
+ * Se tine intr-un transient (fara autoload) si se sterge cand se schimba un
+ * produs (vezi ht_search_index_flush); expirarea de 12 ore aduce la zi
+ * vanzarile, care decid intre potrivirile egale.
+ *
+ * @return array
+ */
+function ht_search_index()
+{
+    static $index = null;
+
+    if (null !== $index) {
+        return $index;
+    }
+
+    $stored = get_transient(HT_SEARCH_INDEX_KEY);
+
+    if (is_array($stored) && isset($stored['v']) && HT_SE_VERSION === $stored['v']) {
+        $index = $stored;
+
+        return $index;
+    }
+
+    $index = ht_se_build_index(ht_search_index_docs());
+    set_transient(HT_SEARCH_INDEX_KEY, $index, 12 * HOUR_IN_SECONDS);
+
+    return $index;
+}
+
+/**
+ * Produsele publicate, in forma ceruta de ht_se_build_index().
+ *
+ * Categoriile si vizibilitatea se citesc direct din tabele: functiile de
+ * termeni trec prin filtrele Polylang, care ar pastra doar categoriile limbii
+ * curente, iar indexul tine ambele limbi.
+ *
+ * @return array
+ */
+function ht_search_index_docs()
+{
+    global $wpdb;
+
+    $rows = $wpdb->get_results(
+        "SELECT ID, post_title, post_excerpt FROM {$wpdb->posts} WHERE post_type = 'product' AND post_status = 'publish'"
+    );
+
+    if (!$rows) {
+        return array();
+    }
+
+    $ids = array_map('intval', wp_list_pluck($rows, 'ID'));
+    $in = implode(',', $ids);
+
+    update_meta_cache('post', $ids);
+
+    $terms = $wpdb->get_results(
+        "SELECT tr.object_id, tt.taxonomy, t.name, t.slug
+         FROM {$wpdb->term_relationships} tr
+         INNER JOIN {$wpdb->term_taxonomy} tt ON tt.term_taxonomy_id = tr.term_taxonomy_id
+         INNER JOIN {$wpdb->terms} t ON t.term_id = tt.term_id
+         WHERE tr.object_id IN ({$in}) AND tt.taxonomy IN ('product_cat', 'product_visibility')"
+    );
+
+    $cats = array();
+    $hidden = array();
+
+    foreach ((array)$terms as $term) {
+        if ('product_cat' === $term->taxonomy) {
+            $cats[(int)$term->object_id][] = $term->name;
+        } elseif ('exclude-from-search' === $term->slug) {
+            $hidden[(int)$term->object_id] = true;
+        }
+    }
+
+    $docs = array();
+
+    foreach ($rows as $row) {
+        $id = (int)$row->ID;
+        $lang = function_exists('pll_get_post_language') ? (string)pll_get_post_language($id) : '';
+        $family = $id;
+
+        if ('' !== $lang && function_exists('pll_get_post_translations')) {
+            $translations = array_filter(array_map('intval', (array)pll_get_post_translations($id)));
+            $family = $translations ? min($translations) : $id;
+        }
+
+        $docs[] = array(
+            'id'      => $id,
+            'lang'    => $lang,
+            'family'  => $family,
+            'title'   => $row->post_title,
+            'excerpt' => wp_strip_all_tags(strip_shortcodes($row->post_excerpt)),
+            'cats'    => isset($cats[$id]) ? $cats[$id] : array(),
+            'sku'     => (string)get_post_meta($id, '_sku', true),
+            'oos'     => 'outofstock' === get_post_meta($id, '_stock_status', true),
+            'hidden'  => isset($hidden[$id]),
+            'sales'   => (int)get_post_meta($id, 'total_sales', true),
+        );
+    }
+
+    return $docs;
+}
+
+/**
+ * Sterge indexul; se reface la prima cautare.
+ */
+function ht_search_index_flush()
+{
+    delete_transient(HT_SEARCH_INDEX_KEY);
+}
+
+add_action('save_post_product', 'ht_search_index_flush');
+add_action('woocommerce_update_product', 'ht_search_index_flush');
+add_action('woocommerce_product_set_stock_status', 'ht_search_index_flush');
+add_action('edited_product_cat', 'ht_search_index_flush');
+add_action('delete_product_cat', 'ht_search_index_flush');
+
+/**
+ * Un produs sters, aruncat la gunoi sau scos de acolo.
+ *
+ * @param int $post_id Articolul.
+ */
+function ht_search_index_flush_post($post_id)
+{
+    if ('product' === get_post_type($post_id)) {
+        ht_search_index_flush();
+    }
+}
+
+add_action('trashed_post', 'ht_search_index_flush_post');
+add_action('untrashed_post', 'ht_search_index_flush_post');
+add_action('deleted_post', 'ht_search_index_flush_post');
+
+/**
+ * Categoriile, vizibilitatea sau traducerile unui produs s-au schimbat.
+ *
+ * @param int    $object_id Obiectul.
+ * @param array  $terms     Termenii (nefolosit).
+ * @param array  $tt_ids    term_taxonomy_id-urile (nefolosit).
+ * @param string $taxonomy  Taxonomia.
+ */
+function ht_search_index_flush_terms($object_id, $terms, $tt_ids, $taxonomy)
+{
+    if (in_array($taxonomy, array('product_cat', 'product_visibility', 'language', 'post_translations'), true)) {
+        ht_search_index_flush_post($object_id);
+    }
+}
+
+add_action('set_object_terms', 'ht_search_index_flush_terms', 10, 4);
+
+/**
+ * Produsele gasite pentru un termen, in limba curenta, in ordinea relevantei.
+ *
+ * Potrivirea exacta de SKU vine prima. Pluginurile pot adauga produse prin
+ * filtrul 'ht_search_related_ids' (Herbal Search pune produsele problemei
+ * potrivite: „dureri de genunchi” nu apare in niciun titlu).
+ *
+ * @param string $query Termenul.
+ *
+ * @return int[]|null Null cand motorul e oprit sau catalogul e gol: atunci
+ *                    se foloseste cautarea WordPress.
+ */
+function ht_search_ranked_ids($query)
+{
+    static $memo = array();
+
+    /* get_search_query() intoarce textul escapat („&amp;”); motorul vrea textul scris */
+    $query = trim(html_entity_decode((string)$query, ENT_QUOTES, 'UTF-8'));
+    $lang = ht_search_lang();
+    $key = $lang . '|' . $query;
+
+    if (array_key_exists($key, $memo)) {
+        return $memo[$key];
+    }
+
+    if (!ht_search_engine_enabled()) {
+        $memo[$key] = null;
+
+        return null;
+    }
+
+    $index = ht_search_index();
+
+    if (empty($index['fams'])) {
+        $memo[$key] = null;
+
+        return null;
+    }
+
+    $related = (array)apply_filters('ht_search_related_ids', array(), $query, $lang);
+    $scores = ht_se_rank($index, $query, ht_se_families_of($index, $related), ht_search_aliases());
+    $ids = ht_se_product_ids($index, $scores, $lang, 'yes' === get_option('woocommerce_hide_out_of_stock_items'));
+
+    if (function_exists('wc_get_product_id_by_sku') && '' !== $query) {
+        $sku_id = ht_search_translated_id(wc_get_product_id_by_sku($query));
+
+        if ($sku_id && 'publish' === get_post_status($sku_id)) {
+            $ids = array_values(array_unique(array_merge(array($sku_id), $ids)));
+        }
+    }
+
+    $memo[$key] = $ids;
+
+    return $ids;
+}
+
+/* ---------------------------------------------------------------------------
  * Interogari
  * ------------------------------------------------------------------------ */
 
@@ -303,6 +560,9 @@ function ht_search_products($query, $limit = 0)
 /**
  * Identificatorii produselor gasite, codul SKU inclus.
  *
+ * Prin motorul temei (ht_search_ranked_ids); mai jos e cautarea WordPress,
+ * folosita doar cand motorul e oprit.
+ *
  * @param string $query Termenul.
  * @param int    $limit Cate rezultate.
  *
@@ -310,6 +570,12 @@ function ht_search_products($query, $limit = 0)
  */
 function ht_search_product_ids($query, $limit)
 {
+    $ranked = ht_search_ranked_ids($query);
+
+    if (null !== $ranked) {
+        return array_slice($ranked, 0, (int)$limit);
+    }
+
     $ids = array();
 
     /* potrivirea exacta de SKU trece inaintea potrivirilor din text */
@@ -420,6 +686,14 @@ function ht_search_count($post_type, $query)
         return 0;
     }
 
+    if ('product' === $post_type) {
+        $ranked = ht_search_ranked_ids($query);
+
+        if (null !== $ranked) {
+            return count($ranked);
+        }
+    }
+
     $args = ht_search_with_lang(array(
         'post_type'      => $post_type,
         'post_status'    => 'publish',
@@ -459,7 +733,7 @@ function ht_search_include_sku($search, $query)
 {
     global $wpdb;
 
-    if (is_admin() || '' === $search || !$query->is_search()) {
+    if (is_admin() || '' === $search || !$query->is_search() || $query->get('ht_ranked')) {
         return $search;
     }
 
@@ -533,6 +807,17 @@ function ht_search_pre_get_posts($query)
     $query->set('post_type', 'product');
     $query->set('posts_per_page', ht_search_products_per_page());
 
+    /* motorul temei: lista gata ordonata, vezi ht_search_ranked_sql() */
+    $ranked = ht_search_ranked_ids((string)$query->get('s'));
+
+    if (null !== $ranked) {
+        $query->set('post__in', $ranked ? $ranked : array(0));
+        $query->set('orderby', 'post__in');
+        $query->set('ht_ranked', true);
+
+        return;
+    }
+
     $query->set('search_columns', ht_search_product_columns());
 
     $visibility = ht_search_visibility_tax_query();
@@ -544,6 +829,46 @@ function ht_search_pre_get_posts($query)
 }
 
 add_action('pre_get_posts', 'ht_search_pre_get_posts', 20);
+
+/**
+ * Interogarea ordonata de motor nu mai cauta in text: produsele sunt deja
+ * alese in post__in. Prioritatea 100: dupa filtrele pluginului Herbal Search
+ * (20), care altfel ar adauga produsele problemei si le-ar urca primele.
+ *
+ * @param string   $search Clauza WHERE a cautarii.
+ * @param WP_Query $query  Interogarea.
+ *
+ * @return string
+ */
+function ht_search_ranked_sql($search, $query)
+{
+    return $query->get('ht_ranked') ? '' : $search;
+}
+
+add_filter('posts_search', 'ht_search_ranked_sql', 100, 2);
+
+/**
+ * Ordinea interogarii ordonate de motor: exact cea din post__in.
+ *
+ * @param string   $orderby Clauza ORDER BY.
+ * @param WP_Query $query   Interogarea.
+ *
+ * @return string
+ */
+function ht_search_ranked_orderby($orderby, $query)
+{
+    global $wpdb;
+
+    if (!$query->get('ht_ranked')) {
+        return $orderby;
+    }
+
+    $ids = array_filter(array_map('absint', (array)$query->get('post__in')));
+
+    return $ids ? "FIELD({$wpdb->posts}.ID," . implode(',', $ids) . ')' : $orderby;
+}
+
+add_filter('posts_orderby', 'ht_search_ranked_orderby', 100, 2);
 
 /**
  * O cautare goala ("Caută" apasat fara text) ramane pe pagina de rezultate, in

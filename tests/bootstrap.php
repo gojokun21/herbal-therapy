@@ -44,3 +44,6 @@ require dirname(__DIR__) . '/inc/checkout.php';
 
 /* inc/shipping-progress.php - bara spre livrarea gratuita (calculul pur) */
 require dirname(__DIR__) . '/inc/shipping-progress.php';
+
+/* inc/search-engine.php - indexul si ordonarea rezultatelor cautarii (pur) */
+require dirname(__DIR__) . '/inc/search-engine.php';

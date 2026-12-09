@@ -44,6 +44,7 @@ $ht_modules = array(
     'navigation',         // meniuri + walker-ul de mega-meniu
     'catalog',            // butonul "Catalog" si panoul lui cu categorii
     'language',           // comutatorul de limba
+    'search-engine',      // indexul cuvintelor si ordonarea rezultatelor (functii pure)
     'search',             // panoul de cautare si pagina de rezultate
     'hero-slider',        // caruselul de pe prima pagina
     'products',           // cardul de produs si caruselul de produse
